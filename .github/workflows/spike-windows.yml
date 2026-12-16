@@ -76,6 +76,9 @@ jobs:
         shell: pwsh
         continue-on-error: true
         run: |
+          # Windows runners end a step's child processes when the step ends, so each test step starts its own fake site.
+          $fs = Start-Process node -ArgumentList "spikes/fake-site/server.js","$env:REACHO_PORT" -PassThru -WindowStyle Hidden
+          foreach ($k in 1..20) { try { if ((Invoke-WebRequest "http://127.0.0.1:$env:REACHO_PORT/login" -UseBasicParsing -TimeoutSec 2).StatusCode -eq 200) { break } } catch { Start-Sleep -Milliseconds 300 } }
           foreach ($i in 1..3) {
             $env:REACHO_TAG = "${{ matrix.browser }}-r$i"
             $env:REACHO_PROFILE = "$env:RUNNER_TEMP\sp1-profile-$i"
@@ -90,6 +93,9 @@ jobs:
         continue-on-error: true
         working-directory: spikes/sp6-detector
         run: |
+          # Windows runners end a step's child processes when the step ends, so each test step starts its own fake site.
+          $fs = Start-Process node -ArgumentList "../fake-site/server.js","$env:REACHO_PORT" -PassThru -WindowStyle Hidden
+          foreach ($k in 1..20) { try { if ((Invoke-WebRequest "http://127.0.0.1:$env:REACHO_PORT/login" -UseBasicParsing -TimeoutSec 2).StatusCode -eq 200) { break } } catch { Start-Sleep -Milliseconds 300 } }
           $exe = "target\release\sp6-detector.exe"
           $env:REACHO_TABLE = "sp6-${{ matrix.browser }}-macgolden.md"
           & $exe 2>&1 | Tee-Object -FilePath "$env:REACHO_OUT\sp6-${{ matrix.browser }}-macgolden.txt"
@@ -104,6 +110,9 @@ jobs:
         shell: pwsh
         continue-on-error: true
         run: |
+          # Windows runners end a step's child processes when the step ends, so each test step starts its own fake site.
+          $fs = Start-Process node -ArgumentList "spikes/fake-site/server.js","$env:REACHO_PORT" -PassThru -WindowStyle Hidden
+          foreach ($k in 1..20) { try { if ((Invoke-WebRequest "http://127.0.0.1:$env:REACHO_PORT/login" -UseBasicParsing -TimeoutSec 2).StatusCode -eq 200) { break } } catch { Start-Sleep -Milliseconds 300 } }
           $exe = "spikes\sp1-cdp\target\release\sp2.exe"
           $ps = foreach ($lim in 4096, 2560) {
             Start-Process $exe -ArgumentList $env:REACHO_PORT, $lim, $env:SP2_SECONDS -PassThru -WindowStyle Hidden `

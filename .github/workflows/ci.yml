@@ -78,7 +78,7 @@ jobs:
       - name: Rust tests (Windows)
         run: cargo test --workspace
       - name: Build Windows installer (unsigned, not published)
-        run: npx tauri build --bundles nsis
+        run: npx tauri build --bundles nsis --config '{"bundle":{"createUpdaterArtifacts":false}}'
       - uses: actions/upload-artifact@v7
         with:
           name: reacho-windows-ci
