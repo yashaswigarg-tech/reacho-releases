@@ -1,0 +1,127 @@
+name: spike-windows
+
+# Reacho spikes SP1 / SP6 / SP2-approx on Windows runners. Spike branch only; fake site on 127.0.0.1, no real sites.
+# Runs in this public repo (free runners); source is checked out from the private repo with a read-only deploy key.
+# Manual trigger only, so forks and pull requests never get the key.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch, tag or commit of the private source repo"
+        required: true
+        default: spike/windows
+
+permissions:
+  contents: read
+
+jobs:
+  spike:
+    name: ${{ matrix.browser }} on windows-latest
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chrome, edge]
+    env:
+      REACHO_OUT: ${{ github.workspace }}\out
+      REACHO_TAG: ${{ matrix.browser }}
+      REACHO_PORT: '8741'
+      REACHO_SHOT_PS: ${{ github.workspace }}\spikes\sp1-cdp\shot.ps1
+      SP2_SECONDS: '600'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: yashaswigarg-tech/reacho
+          ref: ${{ inputs.ref }}
+          ssh-key: ${{ secrets.REACHO_SRC_KEY }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Locate browser
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force $env:REACHO_OUT | Out-Null
+          $cands = if ('${{ matrix.browser }}' -eq 'chrome') {
+            @("$env:ProgramFiles\Google\Chrome\Application\chrome.exe", "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe", "$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe")
+          } else {
+            @("${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe", "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe")
+          }
+          $p = $cands | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $p) { throw "browser not found among: $($cands -join ', ')" }
+          "REACHO_BROWSER=$p" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          $v = (Get-Item $p).VersionInfo.ProductVersion
+          $os = (Get-CimInstance Win32_OperatingSystem)
+          $info = [ordered]@{ browser='${{ matrix.browser }}'; path=$p; version=$v; os=$os.Caption; os_build=$os.BuildNumber; ram_gb=[math]::Round($os.TotalVisibleMemorySize/1MB,1); cpus=$env:NUMBER_OF_PROCESSORS; runner_image=$env:ImageVersion }
+          $info | ConvertTo-Json | Tee-Object -FilePath "$env:REACHO_OUT\env.json"
+          rustc --version; node --version
+
+      - name: Build sp1-cdp, sp2 and sp6-detector (release)
+        shell: pwsh
+        run: |
+          cargo build --release --manifest-path spikes/sp1-cdp/Cargo.toml
+          cargo build --release --manifest-path spikes/sp6-detector/Cargo.toml
+
+      - name: Start fake site (127.0.0.1)
+        shell: pwsh
+        run: |
+          $p = Start-Process node -ArgumentList "spikes/fake-site/server.js","$env:REACHO_PORT" -PassThru -WindowStyle Hidden -RedirectStandardOutput "$env:REACHO_OUT\fakesite.log"
+          Start-Sleep 2
+          (Invoke-WebRequest "http://127.0.0.1:$env:REACHO_PORT/login" -UseBasicParsing).StatusCode
+
+      - name: SP1 scenario x3 (pipe first, fresh profile each)
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          foreach ($i in 1..3) {
+            $env:REACHO_TAG = "${{ matrix.browser }}-r$i"
+            $env:REACHO_PROFILE = "$env:RUNNER_TEMP\sp1-profile-$i"
+            Remove-Item -Recurse -Force $env:REACHO_PROFILE -ErrorAction SilentlyContinue
+            & spikes\sp1-cdp\target\release\sp1-cdp.exe $env:REACHO_PORT 2>&1 | Tee-Object -FilePath "$env:REACHO_OUT\sp1-${{ matrix.browser }}-r$i.txt"
+            "exit code: $LASTEXITCODE" | Add-Content "$env:REACHO_OUT\sp1-${{ matrix.browser }}-r$i.txt"
+            "profile deleted: $(-not (Test-Path $env:REACHO_PROFILE))" | Add-Content "$env:REACHO_OUT\sp1-${{ matrix.browser }}-r$i.txt"
+          }
+
+      - name: SP6 detector (golden from macOS Chrome, then re-learn and diff)
+        shell: pwsh
+        continue-on-error: true
+        working-directory: spikes/sp6-detector
+        run: |
+          $exe = "target\release\sp6-detector.exe"
+          $env:REACHO_TABLE = "sp6-${{ matrix.browser }}-macgolden.md"
+          & $exe 2>&1 | Tee-Object -FilePath "$env:REACHO_OUT\sp6-${{ matrix.browser }}-macgolden.txt"
+          & $exe learn 2>&1 | Tee-Object -FilePath "$env:REACHO_OUT\sp6-${{ matrix.browser }}-learn.txt"
+          git diff --stat -- golden.json | Tee-Object -FilePath "$env:REACHO_OUT\sp6-${{ matrix.browser }}-golden-diff.txt"
+          git diff -- golden.json | Out-File -Encoding utf8 "$env:REACHO_OUT\sp6-${{ matrix.browser }}-golden-diff-full.txt"
+          $env:REACHO_TABLE = "sp6-${{ matrix.browser }}-relearned.md"
+          & $exe 2>&1 | Tee-Object -FilePath "$env:REACHO_OUT\sp6-${{ matrix.browser }}-relearned.txt"
+          git checkout -- golden.json
+
+      - name: SP2-approx, 4096 MB and 2560 MB job limits concurrently (10 min each)
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $exe = "spikes\sp1-cdp\target\release\sp2.exe"
+          $ps = foreach ($lim in 4096, 2560) {
+            Start-Process $exe -ArgumentList $env:REACHO_PORT, $lim, $env:SP2_SECONDS -PassThru -WindowStyle Hidden `
+              -RedirectStandardOutput "$env:REACHO_OUT\sp2-${{ matrix.browser }}-$lim.txt" -RedirectStandardError "$env:REACHO_OUT\sp2-${{ matrix.browser }}-$lim.err"
+          }
+          foreach ($p in $ps) { if (-not $p.WaitForExit(960000)) { $p.Kill(); "killed after 16 min" | Add-Content "$env:REACHO_OUT\sp2-timeout.txt" } }
+          "exit codes: $($ps | ForEach-Object { $_.ExitCode })"
+
+      - name: Desktop screenshot at end
+        if: always()
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File $env:REACHO_SHOT_PS "$env:REACHO_OUT\end-desktop.png"
+          Get-Process node,chrome,msedge -ErrorAction SilentlyContinue | Select-Object Name,Id | Out-String
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: spike-windows-${{ matrix.browser }}
+          path: out
+          retention-days: 14
