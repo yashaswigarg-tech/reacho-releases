@@ -28,10 +28,12 @@ jobs:
         include:
           - os: macos-latest        # Apple Silicon runner, universal binary (the owner's Mac is Intel)
             name: macos
+            shell: bash
             args: "--target universal-apple-darwin --bundles dmg"
             targets: "aarch64-apple-darwin,x86_64-apple-darwin"
           - os: windows-latest
             name: windows
+            shell: pwsh   # not Git bash: its perl cannot configure the vendored OpenSSL, the runner's Strawberry Perl can
             args: "--target x86_64-pc-windows-msvc --bundles nsis"
             targets: "x86_64-pc-windows-msvc"
     runs-on: ${{ matrix.os }}
@@ -63,14 +65,15 @@ jobs:
       - run: npm --prefix app ci
 
       - name: Build the private test build (test-env feature, no update signing, separate app id)
-        shell: bash
+        shell: ${{ matrix.shell }}
         run: npx tauri build --features test-env --config src-tauri/tauri.test-env.conf.json ${{ matrix.args }}
 
       - name: Check the feature is really inside the app
         shell: bash
         run: |
-          bin=$(ls target/*/release/reacho target/*/release/reacho.exe target/release/reacho target/release/reacho.exe 2>/dev/null | head -1)
+          bin=$(find target -maxdepth 3 -type f \( -path '*/release/reacho' -o -path '*/release/reacho.exe' \) | head -1)
           echo "binary: $bin"
+          test -n "$bin"
           grep -aq "TEST BUILD: this build refuses" "$bin"
 
       - name: Build the local mail server program
