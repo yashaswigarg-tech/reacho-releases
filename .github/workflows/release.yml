@@ -48,6 +48,8 @@ jobs:
       - name: Build, sign update artifacts, publish to this repo's Releases
         uses: tauri-apps/tauri-action@v1
         env:
+          # build.rs of reacho-core stops the build if the private test-env feature is ever on in a release.
+          REACHO_RELEASE_BUILD: "1"
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}

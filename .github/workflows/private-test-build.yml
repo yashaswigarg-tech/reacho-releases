@@ -1,0 +1,102 @@
+name: Private test build
+
+# PRIVATE TEST BUILD for the owner: the macOS dmg and the Windows installer compiled with the `test-env` Cargo
+# feature (local fake LinkedIn, local licence server, local mail only; red TEST BUILD banner; real LinkedIn and
+# real mail refused). Manual trigger only. The files are Actions artifacts of the run, NOT a GitHub Release,
+# and they are never signed for updates. This workflow must never set REACHO_RELEASE_BUILD (build.rs stops
+# a test-env build when it is set) and release.yml / ci.yml must never mention test-env.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch, tag or commit to build"
+        required: true
+        default: main
+
+concurrency:
+  group: private-test-build-${{ inputs.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest        # Apple Silicon runner, universal binary (the owner's Mac is Intel)
+            name: macos
+            args: "--target universal-apple-darwin --bundles dmg"
+            targets: "aarch64-apple-darwin,x86_64-apple-darwin"
+          - os: windows-latest
+            name: windows
+            args: "--target x86_64-pc-windows-msvc --bundles nsis"
+            targets: "x86_64-pc-windows-msvc"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: yashaswigarg-tech/reacho
+          ref: ${{ inputs.ref }}
+          ssh-key: ${{ secrets.REACHO_SRC_KEY }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            app/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.targets }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: test-env
+
+      - run: npm ci
+      - run: npm --prefix app ci
+
+      - name: Build the private test build (test-env feature, no update signing, separate app id)
+        shell: bash
+        run: npx tauri build --features test-env --config src-tauri/tauri.test-env.conf.json ${{ matrix.args }}
+
+      - name: Check the feature is really inside the app
+        shell: bash
+        run: |
+          bin=$(ls target/*/release/reacho target/*/release/reacho.exe target/release/reacho target/release/reacho.exe 2>/dev/null | head -1)
+          echo "binary: $bin"
+          grep -aq "TEST BUILD: this build refuses" "$bin"
+
+      - name: Build the local mail server program
+        shell: bash
+        run: |
+          mkdir -p dist-test/bin
+          if [ "${{ matrix.name }}" = "macos" ]; then
+            cargo build --release -p reacho-test-mail --target x86_64-apple-darwin
+            cargo build --release -p reacho-test-mail --target aarch64-apple-darwin
+            lipo -create -output dist-test/bin/reacho-test-mail \
+              target/x86_64-apple-darwin/release/reacho-test-mail target/aarch64-apple-darwin/release/reacho-test-mail
+          else
+            cargo build --release -p reacho-test-mail
+            cp target/release/reacho-test-mail.exe dist-test/bin/
+          fi
+
+      - name: Collect the files
+        shell: bash
+        run: |
+          cp target/*/release/bundle/dmg/*.dmg dist-test/ 2>/dev/null || true
+          cp target/*/release/bundle/nsis/*.exe dist-test/ 2>/dev/null || true
+          ls -l dist-test dist-test/bin
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: private-test-build-${{ matrix.name }}
+          path: dist-test/
+          retention-days: 14
+          if-no-files-found: error

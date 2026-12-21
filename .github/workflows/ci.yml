@@ -54,6 +54,8 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Rust lint
         run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Private test-build feature is off in normal and release builds
+        run: scripts/check-test-env-off.sh
       - name: Rust tests
         run: cargo test --workspace
 
