@@ -1,0 +1,57 @@
+name: Early trial build (macOS)
+
+# EARLY TRIAL: a universal macOS dmg (Apple and Intel chips) that reads REAL LinkedIn and can do nothing else on it (Cargo feature
+# linkedin-read-only). Manual trigger only; the file is a short-lived Actions artifact, not a Release, is not
+# signed and never updates itself.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch, tag or commit to build"
+        required: true
+        default: main
+
+concurrency:
+  group: early-trial-macos-${{ inputs.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    env:
+      REACHO_LICENCE_URL: ${{ secrets.REACHO_LICENCE_URL }}
+      REACHO_LICENCE_PUBKEYS: ${{ secrets.REACHO_LICENCE_PUBKEYS }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: yashaswigarg-tech/reacho
+          ref: ${{ inputs.ref }}
+          ssh-key: ${{ secrets.REACHO_SRC_KEY }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: early-trial
+      - run: npm ci
+      - run: npm --prefix app ci
+      - name: Refuse to build without the licence settings
+        shell: bash
+        run: test -n "$REACHO_LICENCE_URL" && test -n "$REACHO_LICENCE_PUBKEYS"
+      # Ad-hoc signature: without it a downloaded app on an Apple chip is reported as damaged.
+      - name: Build the reading-only app
+        run: npx tauri build --features linkedin-read-only --config src-tauri/tauri.early-trial.conf.json --config '{"bundle":{"macOS":{"signingIdentity":"-"}}}' --target universal-apple-darwin --bundles dmg
+      - uses: actions/upload-artifact@v7
+        with:
+          name: reacho-early-trial-macos
+          path: target/universal-apple-darwin/release/bundle/dmg/*.dmg
+          retention-days: 1
+          if-no-files-found: error
