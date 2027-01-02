@@ -1,0 +1,61 @@
+name: Early trial build (Windows)
+
+# EARLY TRIAL: a Windows installer that reads REAL LinkedIn and can do nothing else on it (Cargo feature
+# linkedin-read-only). Manual trigger only; the file is a short-lived Actions artifact, not a Release, is not
+# signed and never updates itself.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch, tag or commit to build"
+        required: true
+        default: main
+
+concurrency:
+  group: early-trial-windows-${{ inputs.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      REACHO_LICENCE_URL: ${{ secrets.REACHO_LICENCE_URL }}
+      REACHO_LICENCE_PUBKEYS: ${{ secrets.REACHO_LICENCE_PUBKEYS }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: yashaswigarg-tech/reacho
+          ref: ${{ inputs.ref }}
+          ssh-key: ${{ secrets.REACHO_SRC_KEY }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: early-trial
+      - run: npm ci
+      - run: npm --prefix app ci
+      - name: Refuse to build without the licence settings
+        shell: bash
+        run: test -n "$REACHO_LICENCE_URL" && test -n "$REACHO_LICENCE_PUBKEYS"
+      # PowerShell, not Git bash: bash's perl cannot configure the vendored OpenSSL.
+      - name: Build the reading-only installer
+        shell: pwsh
+        run: npx tauri build --features linkedin-read-only --config src-tauri/tauri.early-trial.conf.json --target x86_64-pc-windows-msvc --bundles nsis
+      - uses: actions/upload-artifact@v7
+        with:
+          name: reacho-early-trial-windows
+          path: target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
+          retention-days: 1
+          if-no-files-found: error
+      - name: Check the reading-only rules hold in this build
+        shell: pwsh
+        run: cargo test -p reacho-core --features linkedin-read-only --test linkedin_early_trial
